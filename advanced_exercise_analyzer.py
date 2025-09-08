@@ -547,35 +547,60 @@ class AdvancedExerciseAnalyzer:
     #          self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.LEFT_ELBOW)
     #          self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.RIGHT_ELBOW)
 # In the _draw_enhanced_landmarks method, replace with:
+    # def _draw_enhanced_landmarks(self, frame, landmarks):
+    #     """Draw enhanced pose landmarks with custom styling"""
+    #     # Draw standard pose landmarks
+    #     self.mp_drawing.draw_landmarks(
+    #         frame, 
+    #         landmarks, 
+    #         self.mp_pose.POSE_CONNECTIONS,
+    #         landmark_drawing_spec=self.mp_drawing_styles.get_default_pose_landmarks_style()
+    #     )
+
+    #     # Add custom annotations for key joints based on exercise
+    #     if self.exercise_type in ["squats", "lunges"]:
+    #         # Highlight knee joints
+    #         self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.LEFT_KNEE)
+    #         self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.RIGHT_KNEE)
+
+    #     elif self.exercise_type == "pushups":
+    #         # Highlight elbow joints
+    #         self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.LEFT_ELBOW)
+    #         self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.RIGHT_ELBOW)
     def _draw_enhanced_landmarks(self, frame, landmarks):
         """Draw enhanced pose landmarks with custom styling"""
-        # Draw standard pose landmarks
-        self.mp_drawing.draw_landmarks(
-            frame, 
-            landmarks, 
-            self.mp_pose.POSE_CONNECTIONS,
-            landmark_drawing_spec=self.mp_drawing_styles.get_default_pose_landmarks_style()
-        )
-
-        # Add custom annotations for key joints based on exercise
-        if self.exercise_type in ["squats", "lunges"]:
-            # Highlight knee joints
-            self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.LEFT_KNEE)
-            self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.RIGHT_KNEE)
-
-        elif self.exercise_type == "pushups":
-            # Highlight elbow joints
-            self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.LEFT_ELBOW)
-            self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.RIGHT_ELBOW)
-        def _highlight_joint(self, frame, landmarks, joint_landmark):
+        try:
+            # Draw standard pose landmarks
+            self.mp_drawing.draw_landmarks(
+                frame, 
+                landmarks, 
+                self.mp_pose.POSE_CONNECTIONS,
+                landmark_drawing_spec=self.mp_drawing_styles.get_default_pose_landmarks_style()
+            )
+            
+            # Add custom annotations for key joints based on exercise
+            if self.exercise_type in ["squats", "lunges"]:
+                # Highlight knee joints
+                self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.LEFT_KNEE)
+                self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.RIGHT_KNEE)
+                
+            elif self.exercise_type == "pushups":
+                # Highlight elbow joints
+                self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.LEFT_ELBOW)
+                self._highlight_joint(frame, landmarks, self.mp_pose.PoseLandmark.RIGHT_ELBOW)
+                
+        except Exception as e:
+            self.logger.error(f"Error drawing enhanced landmarks: {e}")
+                
+    def _highlight_joint(self, frame, landmarks, joint_landmark):
             """Highlight specific joint with colored circle"""
             try:
                 if landmarks.landmark:
                     landmark = landmarks.landmark[joint_landmark]
-                    if landmark.visibility > 0.5:
-                        x = int(landmark.x * frame.shape[1])
-                        y = int(landmark.y * frame.shape[0])
-                        cv2.circle(frame, (x, y), 8, (0, 255, 255), -1)  # Yellow circle
+                if landmark.visibility > 0.5:
+                    x = int(landmark.x * frame.shape[1])
+                    y = int(landmark.y * frame.shape[0])
+                    cv2.circle(frame, (x, y), 8, (0, 255, 255), -1)  # Yellow circle
             except:
                 pass
             
@@ -600,6 +625,105 @@ class AdvancedExerciseAnalyzer:
             'user_calibrated': self.user_calibrated,
             'hold_time_seconds': self.hold_timer // 30 if self.exercise_type == "planks" else None
         }
+    def analyze_advanced_lunges(self, landmarks, image_shape):
+        """Advanced lunge analysis with comprehensive form checking"""
+        try:
+            # Get key landmarks
+            left_hip = self.get_landmark_coords(landmarks, self.mp_pose.PoseLandmark.LEFT_HIP, image_shape)
+            left_knee = self.get_landmark_coords(landmarks, self.mp_pose.PoseLandmark.LEFT_KNEE, image_shape)
+            left_ankle = self.get_landmark_coords(landmarks, self.mp_pose.PoseLandmark.LEFT_ANKLE, image_shape)
+            right_hip = self.get_landmark_coords(landmarks, self.mp_pose.PoseLandmark.RIGHT_HIP, image_shape)
+            right_knee = self.get_landmark_coords(landmarks, self.mp_pose.PoseLandmark.RIGHT_KNEE, image_shape)
+            right_ankle = self.get_landmark_coords(landmarks, self.mp_pose.PoseLandmark.RIGHT_ANKLE, image_shape)
+            
+            if not all([left_hip, left_knee, left_ankle, right_hip, right_knee, right_ankle]):
+                return "Cannot detect full pose", Config.FEEDBACK_COLORS['warning']
+            
+            # Calculate angles
+            left_knee_angle = self.calculate_angle_with_smoothing(left_hip, left_knee, left_ankle)
+            right_knee_angle = self.calculate_angle_with_smoothing(right_hip, right_knee, right_ankle)
+            
+            if not all([left_knee_angle, right_knee_angle]):
+                return "Calculating angles...", Config.FEEDBACK_COLORS['warning']
+            
+            # Determine which leg is forward (lunge leg)
+            left_ankle_x = left_ankle[0]
+            right_ankle_x = right_ankle[0]
+            
+            if left_ankle_x > right_ankle_x:  # Left leg is forward
+                lunge_angle = left_knee_angle
+                support_angle = right_knee_angle
+                lunge_knee = left_knee
+                support_knee = right_knee
+            else:  # Right leg is forward
+                lunge_angle = right_knee_angle
+                support_angle = left_knee_angle
+                lunge_knee = right_knee
+                support_knee = left_knee
+            
+            # Advanced form analysis
+            form_feedback = []
+            form_violations = []
+            is_correct_form = True
+            
+            # Check lunge depth
+            depth_threshold = self.adaptive_thresholds['good_depth_angle']
+            if lunge_angle > depth_threshold and self.rep_stage == "down":
+                form_feedback.append("Go deeper!")
+                form_violations.append("insufficient_depth")
+                is_correct_form = False
+            
+            # Check knee alignment (front knee shouldn't go past toes)
+            if lunge_knee and left_ankle:  # Simplified check
+                knee_toe_distance = abs(lunge_knee[0] - left_ankle[0])
+                if knee_toe_distance < 20:  # Knee too far forward
+                    form_feedback.append("Keep knee behind toes!")
+                    form_violations.append("knee_over_toe")
+                    is_correct_form = False
+            
+            # Check balance (back knee should be almost straight)
+            if support_angle < 160 and self.rep_stage == "down":
+                form_feedback.append("Straighten back leg!")
+                form_violations.append("bent_back_leg")
+                is_correct_form = False
+            
+            # Enhanced rep counting with hysteresis
+            extension_threshold = self.adaptive_thresholds['full_extension_angle']
+            
+            if lunge_angle > extension_threshold and self.rep_stage == "down":
+                self.rep_stage = "up"
+                
+            elif lunge_angle < depth_threshold and self.rep_stage == "up":
+                self.rep_stage = "down"
+                self.rep_count += 1
+                
+                if is_correct_form:
+                    self.correct_reps += 1
+                    form_feedback.append("Perfect lunge!")
+                else:
+                    self.incorrect_reps += 1
+                    form_feedback.append(f"Incorrect form: {', '.join(form_violations)}")
+            
+            # Generate comprehensive feedback
+            if not form_feedback:
+                if self.rep_stage == "down":
+                    form_feedback.append("Good depth maintained!")
+                else:
+                    form_feedback.append("Ready for lunge")
+            
+            # Add rep count info
+            if self.rep_count > 0:
+                accuracy = (self.correct_reps / self.rep_count) * 100
+                form_feedback.append(f"Accuracy: {accuracy:.1f}%")
+            
+            feedback_text = " | ".join(form_feedback)
+            color = Config.FEEDBACK_COLORS['good'] if is_correct_form else Config.FEEDBACK_COLORS['error']
+            
+            return feedback_text, color
+            
+        except Exception as e:
+            self.logger.error(f"Lunge analysis error: {e}")
+            return f"Analysis error: {str(e)}", Config.FEEDBACK_COLORS['warning']
         
 def main():
     # Initialize analyzer
